@@ -16,6 +16,10 @@ jobs:
           mv -f ./*.kt app/src/main/java/com/mcvoice/app/ 2>/dev/null || true
           mv -f AndroidManifest.xml app/src/main/ 2>/dev/null || true
           mv -f app.gradle.kts app/build.gradle.kts 2>/dev/null || true
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p app/src/main/res/mipmap-$d
+            cp -f ic_launcher.png app/src/main/res/mipmap-$d/ic_launcher.png
+          done
           find app -type f
 
       - uses: actions/setup-java@v4
