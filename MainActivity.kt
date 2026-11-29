@@ -30,6 +30,9 @@ class MainActivity : Activity() {
     private lateinit var cbHost: CheckBox
     private lateinit var tvRange: TextView
     private lateinit var seek: SeekBar
+    private lateinit var cbEcho: CheckBox
+    private lateinit var tvCave: TextView
+    private lateinit var seekCave: SeekBar
     private lateinit var btnConnect: Button
     private lateinit var btnMute: Button
     private lateinit var tvHelp: TextView
@@ -108,6 +111,36 @@ class MainActivity : Activity() {
         tvRange.text = "Alcance de la voz: ${seek.progress + 8} bloques"
         root.addView(tvRange)
         root.addView(seek)
+
+        cbEcho = CheckBox(this).apply {
+            text = "Eco en cuevas"
+            isChecked = prefs.getBoolean("echo", true)
+            VoiceEngine.caveEcho = isChecked
+            setOnCheckedChangeListener { _, checked ->
+                VoiceEngine.caveEcho = checked
+                prefs.edit().putBoolean("echo", checked).apply()
+            }
+        }
+        tvCave = TextView(this)
+        seekCave = SeekBar(this).apply {
+            max = 64   // altura Y de 0 a 64
+            progress = prefs.getInt("caveY", 50)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    VoiceEngine.caveY = p.toFloat()
+                    tvCave.text = "El eco empieza bajo la altura Y = $p"
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {
+                    prefs.edit().putInt("caveY", s!!.progress).apply()
+                }
+            })
+        }
+        VoiceEngine.caveY = seekCave.progress.toFloat()
+        tvCave.text = "El eco empieza bajo la altura Y = ${seekCave.progress}"
+        root.addView(cbEcho)
+        root.addView(tvCave)
+        root.addView(seekCave)
 
         btnConnect = Button(this).apply { setOnClickListener { onConnectClicked() } }
         btnMute = Button(this).apply {

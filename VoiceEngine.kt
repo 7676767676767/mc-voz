@@ -61,6 +61,7 @@ object VoiceEngine {
     const val FRAME = 320            // 20 ms a 16 kHz
     private const val VAD_THRESHOLD = 350.0
     private const val VAD_HANG = 15  // 300 ms extra tras hablar
+    private const val TAIL_FRAMES = 75   // 1,5 s de cola de eco
 
     data class Config(
         val server: String,
@@ -75,6 +76,8 @@ object VoiceEngine {
     @Volatile var running = false
     @Volatile var muted = false
     @Volatile var maxDist = 32f
+    @Volatile var caveEcho = true
+    @Volatile var caveY = 50f
     @Volatile var relayState = "Desconectado"
     @Volatile var mcState = ""
     @Volatile var players: List<String> = emptyList()
@@ -352,6 +355,22 @@ object VoiceEngine {
         out[1] = (vol * sin(ang) * 1.4142).toFloat().coerceAtMost(1f)
     }
 
+    /** 0..1: cuánto eco aplicar a la voz de [name] (cuevas = Overworld por debajo de caveY). */
+    fun echoAmount(name: String): Float {
+        if (!caveEcho) return 0f
+        val me = cfg?.name ?: return 0f
+        if (System.currentTimeMillis() - lastPosAt > 4000) return 0f
+        val pos = positions
+        return maxOf(caveFactor(pos[me]), caveFactor(pos[name]))
+    }
+
+    private fun caveFactor(p: Pos?): Float {
+        if (p == null || p.dim != 0) return 0f
+        val top = caveY.toDouble()
+        val deep = top - 25.0
+        return ((top - p.y) / (top - deep)).coerceIn(0.0, 1.0).toFloat()
+    }
+
     // ---------------------------------------------------------------- reproducción
 
     private class Speaker(val name: String) {
@@ -359,6 +378,16 @@ object VoiceEngine {
         @Volatile private var alive = true
         private val track: AudioTrack
         private val thread: Thread
+
+        // Eco: dos líneas de retardo con realimentación (120 ms y 200 ms)
+        private val d1 = FloatArray(1920)
+        private val d2 = FloatArray(3200)
+        private var i1 = 0
+        private var i2 = 0
+        private var lp1 = 0f
+        private var lp2 = 0f
+        private var idle = 0
+        private var hadEcho = false
 
         init {
             val minBuf = AudioTrack.getMinBufferSize(
@@ -397,19 +426,44 @@ object VoiceEngine {
             val out = ShortArray(FRAME * 2)
             while (alive) {
                 val f = try {
-                    q.poll(500, TimeUnit.MILLISECONDS)
+                    q.poll(18, TimeUnit.MILLISECONDS)
                 } catch (e: InterruptedException) {
                     null
                 }
-                if (f == null) continue
-                while (q.size > 6) q.poll()          // evita acumular retraso
+                if (f != null) {
+                    idle = 0
+                    while (q.size > 6) q.poll()          // evita acumular retraso
+                } else {
+                    idle++
+                    if (idle > TAIL_FRAMES) { idle = TAIL_FRAMES + 1; continue }
+                }
+                val mix = echoAmount(name)
+                if (f == null && mix < 0.01f) continue     // sin voz ni eco: nada que tocar
+                if (mix < 0.01f) {
+                    if (hadEcho) {
+                        java.util.Arrays.fill(d1, 0f)
+                        java.util.Arrays.fill(d2, 0f)
+                        lp1 = 0f; lp2 = 0f
+                        hadEcho = false
+                    }
+                } else hadEcho = true
                 gains(name, g)
                 if (g[0] < 0.002f && g[1] < 0.002f) continue
-                val n = minOf(f.size, FRAME)
+                val n = if (f != null) minOf(f.size, FRAME) else FRAME
                 for (i in 0 until n) {
-                    val s = MuLaw.decode(f[i])
-                    out[2 * i] = (s * g[0]).toInt().coerceIn(-32768, 32767).toShort()
-                    out[2 * i + 1] = (s * g[1]).toInt().coerceIn(-32768, 32767).toShort()
+                    val x = if (f != null) MuLaw.decode(f[i]).toFloat() else 0f
+                    var y = x
+                    if (mix >= 0.01f) {
+                        lp1 += 0.45f * (d1[i1] - lp1)
+                        lp2 += 0.45f * (d2[i2] - lp2)
+                        d1[i1] = x + lp1 * 0.5f
+                        d2[i2] = x + lp2 * 0.42f
+                        if (++i1 >= d1.size) i1 = 0
+                        if (++i2 >= d2.size) i2 = 0
+                        y = x + (lp1 + lp2) * 0.55f * mix
+                    }
+                    out[2 * i] = (y * g[0]).toInt().coerceIn(-32768, 32767).toShort()
+                    out[2 * i + 1] = (y * g[1]).toInt().coerceIn(-32768, 32767).toShort()
                 }
                 try {
                     track.write(out, 0, n * 2)
